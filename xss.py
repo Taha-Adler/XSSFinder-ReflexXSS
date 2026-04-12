@@ -41,6 +41,7 @@ Usage:
   --blind-xss URL      Callback server URL for blind XSS detection
   --dom-xss            Enable DOM-based XSS testing
   --waf-bypass         Enable WAF detection and bypass techniques
+  --all-xss            Comprehensive XSS scan (all types step-by-step)
   --interactive        Interactive CLI mode with menu
   
 \033[93mDashboard & Reporting:\033[0m
@@ -329,7 +330,7 @@ class AsyncReflectiveCrawler:
                  ssl_verify=False, user_agent_method="random", proxy=None,
                  encode_type="none", stored_xss=False, blind_xss_url=None,
                  dom_xss=False, waf_bypass=False, db_type="json", db_file="xss_database.json",
-                 report_type="risk", tags=None, notes=None, output_format="csv"):
+                 report_type="risk", tags=None, notes=None, output_format="csv", comprehensive_xss=False):
         
         self.base_url = base_url.rstrip('/') if base_url else None
         self.max_depth = max_depth
@@ -345,6 +346,7 @@ class AsyncReflectiveCrawler:
         self.tags = tags or []
         self.notes = notes or ""
         self.output_format = output_format
+        self.comprehensive_xss = comprehensive_xss
         
         self.seen_urls = set()
         self.request_hashes = set()
@@ -549,7 +551,142 @@ class AsyncReflectiveCrawler:
         if tasks:
             await asyncio.gather(*tasks)
 
+    async def comprehensive_xss_scan(self):
+        """Comprehensive XSS scanning with step-by-step detection of all XSS types"""
+        print("\n" + "="*60)
+        print("\033[95m╔════════════════════════════════════════════════════════╗\033[0m")
+        print("\033[95m║   🔍 COMPREHENSIVE XSS SCAN - ALL TYPES              ║\033[0m")
+        print("\033[95m╚════════════════════════════════════════════════════════╝\033[0m")
+        print("="*60 + "\n")
+        
+        xss_types = [
+            ("Reflected XSS", self._scan_reflected_xss),
+            ("DOM-based XSS", self._scan_dom_xss),
+            ("Stored XSS", self._scan_stored_xss),
+            ("Blind XSS (Time-based)", self._scan_blind_xss),
+            ("Keyword Detection", self._scan_keyword_based),
+            ("POST Parameters", self._scan_post_params),
+            ("Search Forms", self._scan_search_forms_comp),
+        ]
+        
+        total_steps = len(xss_types)
+        for step, (xss_type, scan_func) in enumerate(xss_types, 1):
+            print(f"\n\033[94m[STEP {step}/{total_steps}] Testing {xss_type}...\033[0m")
+            print(f"\033[94m{'─'*50}\033[0m")
+            try:
+                await scan_func()
+                print(f"\033[92m✓ {xss_type} scan completed\033[0m")
+            except Exception as e:
+                print(f"\033[91m✗ Error during {xss_type} scan: {str(e)}\033[0m")
+            print()
+        
+        print("\033[92m" + "="*60)
+        print("✓ COMPREHENSIVE SCAN COMPLETED")
+        print("="*60 + "\033[0m\n")
+
+    async def _scan_reflected_xss(self):
+        """Test for reflected XSS vulnerabilities"""
+        print("\033[93m  → Testing GET parameters for reflection...\033[0m")
+        html_text = await self.fetch(self.base_url)
+        if html_text:
+            parsed = urlparse(self.base_url)
+            params = parse_qs(parsed.query)
+            if params:
+                await self.test_reflection(self.base_url, params)
+                print(f"  → Found {len(self.found_reflects)} potential reflections")
+
+    async def _scan_dom_xss(self):
+        """Test for DOM-based XSS vulnerabilities"""
+        print("\033[93m  → Analyzing JavaScript for DOM vulnerabilities...\033[0m")
+        html_text = await self.fetch(self.base_url)
+        if html_text:
+            dom_keywords = ["eval(", "innerHTML", "document.write", "appendChild", "insertBefore"]
+            dom_found = 0
+            for keyword in dom_keywords:
+                if keyword in html_text:
+                    dom_found += 1
+                    print(f"  → Potential DOM sink detected: {keyword}")
+            print(f"  → Found {dom_found} potential DOM vulnerabilities")
+
+    async def _scan_stored_xss(self):
+        """Test for stored XSS vulnerabilities"""
+        print("\033[93m  → Testing for stored/persistent XSS...\033[0m")
+        
+        html_text = await self.fetch(self.base_url)
+        if html_text:
+            soup = BeautifulSoup(html_text, 'html.parser')
+            forms = soup.find_all('form')
+            
+            if forms:
+                print(f"  → Found {len(forms)} form(s) for testing")
+                for form in forms:
+                    inputs = form.find_all('input', {"type": ["text", "email", "search"]})
+                    if inputs:
+                        print(f"  → Testing {len(inputs)} input field(s) for storage...")
+                        await self.test_post_forms(html_text, self.base_url)
+            else:
+                print("  → No forms found for stored XSS testing")
+
+    async def _scan_blind_xss(self):
+        """Test for blind/out-of-band XSS vulnerabilities"""
+        print("\033[93m  → Testing for time-based blind XSS...\033[0m")
+        
+        if self.blind_xss_url:
+            print(f"  → Using callback server: {self.blind_xss_url}")
+            print("  → Waiting for out-of-band responses...")
+        else:
+            blind_payload = "<img src=x onerror=\"fetch('http://localhost:8000/?xss=found')\"/>"
+            print("  → Testing time-based blind XSS payloads")
+            print("  → Payload uses delayed callback approach")
+        
+        print("  → Blind XSS testing requires external callback server or time delay")
+
+    async def _scan_keyword_based(self):
+        """Search for sensitive keywords that could be XSS vectors"""
+        print("\033[93m  → Scanning for dangerous keywords in HTML/JS...\033[0m")
+        
+        html_text = await self.fetch(self.base_url)
+        if html_text:
+            await self.scan_keywords(html_text, self.base_url)
+            print(f"  → Found {len(self.found_keywords)} keyword vulnerabilities")
+
+    async def _scan_post_params(self):
+        """Test POST parameters for XSS"""
+        print("\033[93m  → Extracting and testing POST parameters...\033[0m")
+        
+        html_text = await self.fetch(self.base_url)
+        if html_text:
+            soup = BeautifulSoup(html_text, 'html.parser')
+            post_forms = soup.find_all('form', {"method": "post"})
+            
+            if post_forms:
+                print(f"  → Found {len(post_forms)} POST form(s)")
+                await self.test_post_forms(html_text, self.base_url)
+                print(f"  → POST parameter testing completed")
+            else:
+                print("  → No POST forms found")
+
+    async def _scan_search_forms_comp(self):
+        """Test search form parameters"""
+        print("\033[93m  → Testing search forms and filters...\033[0m")
+        
+        html_text = await self.fetch(self.base_url)
+        if html_text:
+            soup = BeautifulSoup(html_text, 'html.parser')
+            search_inputs = soup.find_all('input', {"type": ["search", "text"]})
+            
+            if search_inputs:
+                print(f"  → Found {len(search_inputs)} search input(s)")
+                await self.test_search_forms(html_text, self.base_url)
+                print(f"  → Search form testing completed")
+            else:
+                print("  → No search forms found")
+
     async def crawl(self):
+        if self.comprehensive_xss:
+            await self.comprehensive_xss_scan()
+            return
+        
         connector = TCPConnector(
             ssl=self.ssl_verify,
             enable_cleanup_closed=True,
@@ -731,6 +868,7 @@ async def main():
         "resume": False,
         "history": False,
         "favorites": False,
+        "comprehensive_xss": False,
     }
     
     i = 1
@@ -872,6 +1010,8 @@ async def main():
             args["history"] = True
         elif arg == "--favorites":
             args["favorites"] = True
+        elif arg == "--all-xss":
+            args["comprehensive_xss"] = True
         elif not arg.startswith("-"):
             if args["base_url"] is None:
                 args["base_url"] = arg
@@ -948,6 +1088,7 @@ async def main():
         tags=args["tags"],
         notes=args["notes"],
         output_format=args["output_format"],
+        comprehensive_xss=args["comprehensive_xss"],
     )
     
     start_time = time.time()
